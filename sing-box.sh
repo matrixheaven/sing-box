@@ -4669,7 +4669,7 @@ render_core() {
     auto2) FORMAT="${SUB_PATH2:-/}"; FORMAT="${FORMAT#/}"; [ -z "$FORMAT" ] && FORMAT='proxies' ;;
   esac
   case "$FORMAT" in
-    proxies|proxies-concord|clash|clash2|concord|concord2|shadowrocket|v2rayn|throne|sing-box) ;;
+    proxies|proxies-concord|clash|clash2|concord|concord2|shadowrocket|v2rayn|v2rayng|throne|sing-box) ;;
     *) printf '%s' "$BAD"; return 0 ;;
   esac
 
@@ -4759,7 +4759,13 @@ dynamic_first_subscribe_url() {
   printf '%s\n' "$dynamic_output" | sed -n 's#^[[:space:]]*[^:]*:[[:space:]]*\(http[s]*://.*\)$#\1#p' | head -1
 }
 
-# v2rayNG 在下载前校验订阅 URL。直指 v2rayn，避免依赖客户端 User-Agent。
+# Android 兼容订阅只保留标准链接，每行一个，便于从浏览器复制。
+# 没有匹配节点时清空旧内容，输出仍使用完整订阅以兼容其他协议。
+write_v2rayng_subscription() {
+  sed -nE '/^(vless|vmess|ss):\/\//p' > "$SUB_OUT_DIR/v2rayng" <<< "$1"
+}
+
+# v2rayNG 在下载前校验订阅 URL，使用独立路径避免依赖 User-Agent。
 v2rayng_subscription() {
   local base="$SUBSCRIBE_ADDRESS" url
   printf 'v2rayNG (Android) %s\n' "$(text 80)"
@@ -4770,7 +4776,11 @@ v2rayng_subscription() {
     printf '%s\n' "$(text 230)"
     return 0
   fi
-  url="$base/$UUID_CONFIRM/v2rayn"
+  if [ -s "$SUB_OUT_DIR/v2rayng" ]; then
+    url="$base/$UUID_CONFIRM/v2rayng"
+  else
+    url="$base/$UUID_CONFIRM/v2rayn"
+  fi
   printf '%s\n' "$url"
   if [ -x "$WORK_DIR/qrencode" ]; then
     "$WORK_DIR/qrencode" "$url"
@@ -4902,7 +4912,7 @@ http {
   [ "$IS_DYNAMIC_SUB" = 'is_dynamic_sub' ] && NGINX_CONF+="
     # 动态订阅渲染，必须位于 auto/auto2 静态 location 之前。必须用命名捕获 (?<sb_fmt>...) 而非 $1：
     # 同一请求里 map $http_user_agent 会把共享的 $1 覆盖掉，导致 LEN/VALUE 两遍长度不一致 → 500。
-    location ~ ^/${UUID_CONFIRM}/(?<sb_fmt>proxies-concord|proxies|clash2?|concord2?|shadowrocket|v2rayn|throne|sing-box|auto2?)\$ {
+    location ~ ^/${UUID_CONFIRM}/(?<sb_fmt>proxies-concord|proxies|clash2?|concord2?|shadowrocket|v2rayng|v2rayn|throne|sing-box|auto2?)\$ {
       include                   /etc/nginx/fastcgi_params;
       fastcgi_param SCRIPT_FILENAME   ${DYNAMIC_RENDER_SCRIPT};
       fastcgi_param SUB_FORMAT        \$sb_fmt;
@@ -7080,6 +7090,7 @@ v2rayn://snell/$(echo -n "{\"ConfigType\":13,\"CoreType\":24,\"ConfigVersion\":4
 
   local SB_V2RAYN_SORTED=$(_sb_reorder_chunks "$V2RAYN_SUBSCRIBE" v2rayn)
   echo -n "$SB_V2RAYN_SORTED" | sed -E '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/d; /^[ ]*#|^[ ]+|^\{|^\}/d; /^$/d' | base64 -w0 > ${SUB_OUT_DIR}/v2rayn
+  write_v2rayng_subscription "$SB_V2RAYN_SORTED"
 
   # 生成 Throne 订阅文件
   [ -n "$PORT_XTLS_REALITY" ] && local THRONE_SUBSCRIBE+="
