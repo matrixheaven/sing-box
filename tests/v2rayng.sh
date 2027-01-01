@@ -6,6 +6,7 @@ source <(sed -n '
   /^is_quicktunnel_domain() {/,/^}/p
   /^dynamic_meta_write() {/,/^}/p
   /^write_v2rayng_subscription() {/,/^}/p
+  /^fixed_download_address() {/,/^}/p
   /^ip_https_address() {/,/^}/p
   /^subscription_pair() {/,/^}/p
   /^client_subscriptions() {/,/^}/p
@@ -64,6 +65,22 @@ done
 grep -Fxq "QR=$IP_HTTPS_ADDRESS/sample/v2rayng" <<< "$links"
 grep -Fxq "$IP_HTTPS_ADDRESS/sample/auto2" <<< "$(subscription_pair auto2)"
 check_link
+# Separate subscription host leaves the node hostname and directory untouched.
+systemctl() { [[ "$*" == 'is-active --quiet sb-cf-sub.service' && "$active" == yes ]]; }
+printf "%s\n" "server_name sub.example.org;" "sub_filter '$DIRECT_ADDRESS/' 'https://sub.example.org/';" > "$config"
+active=no
+if fixed_download_address "$config"; then exit 1; fi
+active=yes
+if DIRECT_ADDRESS=http://192.0.2.1:9090 fixed_download_address "$config"; then exit 1; fi
+FIXED_DOWNLOAD=$(fixed_download_address "$config")
+[[ "$FIXED_DOWNLOAD" == https://sub.example.org ]]
+links=$(client_subscriptions)
+grep -Fxq "$CF_ADDRESS/sample/qr" <<< "$links"
+grep -Fxq "QR=$FIXED_DOWNLOAD/sample/v2rayng" <<< "$links"
+grep -Fxq "$FIXED_DOWNLOAD/sample/clash-cf" <<< "$links"
+grep -Fxq "$FIXED_DOWNLOAD/sample/auto" <<< "$(subscription_pair auto)"
+[[ $(grep -Fc "$FIXED_DOWNLOAD/sample/" <<< "$links") == 10 ]]
+FIXED_DOWNLOAD=''
 SUB_TPL_SRC="$WORK_DIR/src"
 mkdir "$SUB_TPL_SRC"
 printf 'url: PROXY_PROVIDERS_URL\ntype: url-test\n' > "$SUB_TPL_SRC/clash"

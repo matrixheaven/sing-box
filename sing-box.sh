@@ -4777,20 +4777,34 @@ ip_https_address() {
   printf '%s' "$base"
 }
 
-# 直连 HTTPS 只开放客户端订阅，目录和二维码文件仍使用原入口。
+# 独立的下载隧道只发布订阅，不更改节点所用的 Argo 域名。
+fixed_download_address() {
+  local config="$1" host
+  [ -r "$config" ] || return 1
+  host=$(awk '/^[[:space:]]*server_name / {sub(/;$/, "", $2); print $2; exit}' "$config")
+  [[ "$host" =~ ^[a-zA-Z0-9.-]+[.][a-zA-Z]+$ ]] || return 1
+  grep -Fq "sub_filter '$DIRECT_ADDRESS/' 'https://$host/';" "$config" || return 1
+  systemctl is-active --quiet sb-cf-sub.service 2>/dev/null || return 1
+  printf 'https://%s' "$host"
+}
+
+# 独立 HTTPS 只开放客户端订阅，目录和二维码文件仍使用原入口。
 subscription_pair() {
-  local path="$1" direct="$1" tunnel="$1"
+  local path="$1" direct="$1" tunnel="$1" download="$CF_ADDRESS"
+  if [[ -n "$FIXED_DOWNLOAD" && -n "$path" && "$path" != qr ]]; then
+    download="$FIXED_DOWNLOAD"
+  fi
   if [[ "$path" = clash || "$path" = concord ]]; then
     # 模板 1 还会请求 provider，第二次下载须沿用相同入口。
     [ "$SUBSCRIBE_ADDRESS" != "$DIRECT_ADDRESS" ] && direct="$path-ip"
-    [ "$SUBSCRIBE_ADDRESS" != "$CF_ADDRESS" ] && tunnel="$path-cf"
+    [ "$SUBSCRIBE_ADDRESS" != "$download" ] && tunnel="$path-cf"
   fi
   if [[ -n "$IP_HTTPS_ADDRESS" && -n "$path" && "$path" != qr ]]; then
     printf 'IP (HTTPS)\n%s/%s/%s\n' "$IP_HTTPS_ADDRESS" "$UUID_CONFIRM" "$direct"
   fi
   printf '%s\n%s/%s/%s\n' "$(text 231)" "$DIRECT_ADDRESS" "$UUID_CONFIRM" "$direct"
-  if [ -n "$CF_ADDRESS" ]; then
-    printf 'Cloudflare (HTTPS)\n%s/%s/%s\n' "$CF_ADDRESS" "$UUID_CONFIRM" "$tunnel"
+  if [ -n "$download" ]; then
+    printf 'Cloudflare (HTTPS)\n%s/%s/%s\n' "$download" "$UUID_CONFIRM" "$tunnel"
   fi
 }
 
@@ -4801,7 +4815,7 @@ v2rayng_subscription() {
   subscription_pair "$path"
   if [ -x "$WORK_DIR/qrencode" ]; then
     local base
-    for base in "$IP_HTTPS_ADDRESS" "$CF_ADDRESS"; do
+    for base in "$IP_HTTPS_ADDRESS" "${FIXED_DOWNLOAD:-$CF_ADDRESS}"; do
       [ -n "$base" ] || continue
       if [ "$base" = "$IP_HTTPS_ADDRESS" ]; then
         printf 'IP (HTTPS)\n'
@@ -4817,7 +4831,7 @@ client_subscriptions() {
   local spec
   if [ -n "$CF_ADDRESS" ]; then
     printf '%s\n' "$(text 232)"
-    if is_quicktunnel_domain; then printf '%s\n' "$(text 229)"; fi
+    if [ -z "$FIXED_DOWNLOAD" ] && is_quicktunnel_domain; then printf '%s\n' "$(text 229)"; fi
   fi
   for spec in 'Index:' 'QR:qr' 'v2rayN:v2rayn' 'v2rayNG:v2rayng' 'Throne:throne' \
       'Clash 1:clash' 'Clash 2:clash2' 'Concord 1:concord' 'Concord 2:concord2' \
@@ -6695,9 +6709,12 @@ export_list() {
   fi
 
   local DIRECT_ADDRESS="http://${SERVER_IP_1}:${PORT_NGINX}" CF_ADDRESS=''
-  local IP_HTTPS_ADDRESS=''
+  local IP_HTTPS_ADDRESS='' FIXED_DOWNLOAD=''
   if [ "$IS_INSTALL" != dynamic_template ]; then
     IP_HTTPS_ADDRESS=$(ip_https_address /etc/sb-ip-https/ip.server) || IP_HTTPS_ADDRESS=''
+    if [ -n "$IP_HTTPS_ADDRESS" ]; then
+      FIXED_DOWNLOAD=$(fixed_download_address /etc/sb-ip-https/fixed.server) || FIXED_DOWNLOAD=''
+    fi
   fi
   SUBSCRIBE_ADDRESS="$DIRECT_ADDRESS"
   if [[ -n "$ARGO_DOMAIN" && ( "$ARGO_TYPE" = is_token_argo || "$ARGO_TYPE" = is_json_argo ) ]]; then
@@ -7395,8 +7412,8 @@ snell://${UUID[23]}@${SERVER_IP_1}:${PORT_SNELL}?version=6&mode=default&reuse=1#
   local AUTO_SUBSCRIBE_1 AUTO_SUBSCRIBE_2
   AUTO_SUBSCRIBE_1=$(subscription_pair auto)
   AUTO_SUBSCRIBE_2=$(subscription_pair auto2)
-  local QR_SUBSCRIBE_1="$STATIC_AUTO_SUBSCRIBE_1"
-  local QR_SUBSCRIBE_2="$STATIC_AUTO_SUBSCRIBE_2"
+  local QR_SUBSCRIBE_1="${FIXED_DOWNLOAD:-$SUBSCRIBE_ADDRESS}/$UUID_CONFIRM/auto"
+  local QR_SUBSCRIBE_2="${FIXED_DOWNLOAD:-$SUBSCRIBE_ADDRESS}/$UUID_CONFIRM/auto2"
   if dynamic_sub_enabled; then
     local DYNAMIC_AUTO_1="$(dynamic_subscribe_output auto)"
     local DYNAMIC_AUTO_2="$(dynamic_subscribe_output auto2)"
@@ -7410,6 +7427,17 @@ snell://${UUID[23]}@${SERVER_IP_1}:${PORT_SNELL}?version=6&mode=default&reuse=1#
       QR_SUBSCRIBE_2="$(dynamic_first_subscribe_url auto2)"
       [ -z "$QR_SUBSCRIBE_2" ] && QR_SUBSCRIBE_2="$STATIC_AUTO_SUBSCRIBE_2"
     fi
+  fi
+
+  # 独立下载域名仅展示本地生成的二维码，避免将订阅地址带入第三方链接。
+  local QR_REMOTE_LINKS=''
+  if [ -z "$FIXED_DOWNLOAD" ]; then
+    QR_REMOTE_LINKS="
+$(text 82) 1:
+https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=$QR_SUBSCRIBE_1
+
+$(text 82) 2:
+https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=$QR_SUBSCRIBE_2"
   fi
 
   local CLIENT_LINKS=''
@@ -7426,12 +7454,7 @@ $AUTO_SUBSCRIBE_1
 $(text 82) 2:
 $AUTO_SUBSCRIBE_2
 
-$(text 80) QRcode:
-$(text 82) 1:
-https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=$QR_SUBSCRIBE_1
-
-$(text 82) 2:
-https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=$QR_SUBSCRIBE_2
+$(text 80) QRcode:$QR_REMOTE_LINKS
 
 $(text 82) 1:
 $(${WORK_DIR}/qrencode "$QR_SUBSCRIBE_1")
@@ -7516,12 +7539,7 @@ $AUTO_SUBSCRIBE_1
 $(text 82) 2:
 $AUTO_SUBSCRIBE_2
 
- $(text 80) QRcode:
-$(text 82) 1:
-https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=$QR_SUBSCRIBE_1
-
-$(text 82) 2:
-https://api.qrserver.com/v1/create-qr-code/?size=200x200&data=$QR_SUBSCRIBE_2")
+ $(text 80) QRcode:$QR_REMOTE_LINKS")
 
 $(hint "$(text 82) 1:")
 $(${WORK_DIR}/qrencode "$QR_SUBSCRIBE_1")
