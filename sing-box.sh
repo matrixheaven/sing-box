@@ -510,8 +510,12 @@ E[228]="quic only"
 C[228]="仅 quic"
 E[229]="Quick Tunnel URL. If the domain changes, run sb -n and import the new URL."
 C[229]="临时隧道域名变更后，请运行 sb -n 重新导入新地址。"
-E[230]="Public HTTP URLs cannot be scanned or pasted into v2rayNG. Set up HTTPS for the V2rayN subscription first."
-C[230]="v2rayNG 扫码和剪贴板导入不接受公网 HTTP 地址。请先为 V2rayN 订阅配置 HTTPS。"
+E[230]="Use HTTPS for scanning or pasting. Public HTTP requires manual setup and exposes credentials."
+C[230]="扫码或粘贴请用 HTTPS。公网 HTTP 需手动添加订阅分组并允许不安全的 HTTP 地址，凭据会明文传输。"
+E[231]="Direct (HTTP)"
+C[231]="直连 (HTTP)"
+E[232]="Subscription download only. Select vmess-ws or vless-ws-tls to use the tunnel for node traffic."
+C[232]="这里选择的是订阅下载方式。要让节点流量走隧道，请选择 vmess-ws 或 vless-ws-tls。"
 
 # 自定义字体彩色，read 函数
 warning() { echo -e "\033[31m\033[01m$*\033[0m"; }  # 红色
@@ -4765,26 +4769,56 @@ write_v2rayng_subscription() {
   sed -nE '/^(vless|vmess|ss):\/\//p' > "$SUB_OUT_DIR/v2rayng" <<< "$1"
 }
 
-# v2rayNG 在下载前校验订阅 URL，使用独立路径避免依赖 User-Agent。
+# 保留旧订阅入口，额外列出直连和隧道两种下载地址。
+subscription_pair() {
+  local path="$1" direct="$1" tunnel="$1"
+  if [[ "$path" = clash || "$path" = concord ]]; then
+    # 模板 1 还会请求 provider，第二次下载须沿用相同入口。
+    [ "$SUBSCRIBE_ADDRESS" != "$DIRECT_ADDRESS" ] && direct="$path-ip"
+    [ "$SUBSCRIBE_ADDRESS" != "$CF_ADDRESS" ] && tunnel="$path-cf"
+  fi
+  printf '%s\n%s/%s/%s\n' "$(text 231)" "$DIRECT_ADDRESS" "$UUID_CONFIRM" "$direct"
+  if [ -n "$CF_ADDRESS" ]; then
+    printf 'Cloudflare (HTTPS)\n%s/%s/%s\n' "$CF_ADDRESS" "$UUID_CONFIRM" "$tunnel"
+  fi
+}
+
 v2rayng_subscription() {
-  local base="$SUBSCRIBE_ADDRESS" url
-  printf 'v2rayNG (Android) %s\n' "$(text 80)"
-  if is_quicktunnel_domain; then
-    base="https://$ARGO_DOMAIN"
-    printf '%s\n' "$(text 229)"
-  elif [[ "$base" != https://?* ]]; then
-    printf '%s\n' "$(text 230)"
-    return 0
+  local path=v2rayn
+  [ -s "$SUB_OUT_DIR/v2rayng" ] && path=v2rayng
+  printf 'v2rayNG (Android) %s\n%s\n' "$(text 80)" "$(text 230)"
+  subscription_pair "$path"
+  if [ -n "$CF_ADDRESS" ] && [ -x "$WORK_DIR/qrencode" ]; then
+    "$WORK_DIR/qrencode" "$CF_ADDRESS/$UUID_CONFIRM/$path"
   fi
-  if [ -s "$SUB_OUT_DIR/v2rayng" ]; then
-    url="$base/$UUID_CONFIRM/v2rayng"
-  else
-    url="$base/$UUID_CONFIRM/v2rayn"
+}
+
+client_subscriptions() {
+  local spec
+  if [ -n "$CF_ADDRESS" ]; then
+    printf '%s\n' "$(text 232)"
+    if is_quicktunnel_domain; then printf '%s\n' "$(text 229)"; fi
   fi
-  printf '%s\n' "$url"
-  if [ -x "$WORK_DIR/qrencode" ]; then
-    "$WORK_DIR/qrencode" "$url"
-  fi
+  for spec in 'Index:' 'QR:qr' 'v2rayN:v2rayn' 'v2rayNG:v2rayng' 'Throne:throne' \
+      'Clash 1:clash' 'Clash 2:clash2' 'Concord 1:concord' 'Concord 2:concord2' \
+      'SFI / SFA / SFM:sing-box' 'Shadowrocket:shadowrocket'; do
+    printf '\n'
+    if [ "${spec#*:}" = v2rayng ]; then
+      v2rayng_subscription
+    else
+      printf '%s\n' "${spec%%:*}"
+      subscription_pair "${spec#*:}"
+    fi
+  done
+}
+
+# 模板 1 的节点列表与订阅配置使用同一下载入口。
+write_provider_files() {
+  local base="$1" suffix="$2"
+  sed "s#NODE_NAME#${NODE_NAME_CONFIRM}#g; s#PROXY_PROVIDERS_URL#$base/$UUID_CONFIRM/proxies#" \
+    "$SUB_TPL_SRC/clash" > "$SUB_OUT_DIR/clash$suffix"
+  sed "s#NODE_NAME#${NODE_NAME_CONFIRM}#g; s#PROXY_PROVIDERS_URL#$base/$UUID_CONFIRM/proxies-concord#; s#type: url-test#type: smart#" \
+    "$SUB_TPL_SRC/clash" > "$SUB_OUT_DIR/concord$suffix"
 }
 
 export_nginx_conf_file() {
@@ -6640,8 +6674,14 @@ export_list() {
     dynamic_meta_write
   fi
 
-  # 如果使用 Json 或者 Token Argo，则使用加密的而且是固定的 Argo 隧道域名，否则使用 IP:PORT 的 http 服务
-  [[ "$ARGO_TYPE" = 'is_token_argo' || "$ARGO_TYPE" = 'is_json_argo' ]] && SUBSCRIBE_ADDRESS="https://$ARGO_DOMAIN" || SUBSCRIBE_ADDRESS="http://${SERVER_IP_1}:${PORT_NGINX}"
+  local DIRECT_ADDRESS="http://${SERVER_IP_1}:${PORT_NGINX}" CF_ADDRESS=''
+  SUBSCRIBE_ADDRESS="$DIRECT_ADDRESS"
+  if [[ -n "$ARGO_DOMAIN" && ( "$ARGO_TYPE" = is_token_argo || "$ARGO_TYPE" = is_json_argo ) ]]; then
+    CF_ADDRESS="https://$ARGO_DOMAIN"
+    SUBSCRIBE_ADDRESS="$CF_ADDRESS"
+  elif is_quicktunnel_domain; then
+    CF_ADDRESS="https://$ARGO_DOMAIN"
+  fi
 
   # v1.3.0 起 reality 用 xtls-rprx-vision 替代 multiplex，此处作判断以兼容旧版客户端已生成的 URI
   if [ -n "$PORT_XTLS_REALITY" ]; then
@@ -6835,11 +6875,15 @@ export_list() {
 
   # 后台生成 clash 订阅配置文件
   {
-    # 模板1: 使用 proxy providers
-    cat ${SUB_TPL_SRC}/clash | sed "s#NODE_NAME#${NODE_NAME_CONFIRM}#g; s#PROXY_PROVIDERS_URL#$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/proxies#" > ${SUB_OUT_DIR}/clash
-
-    # concord: 同一个 clash 模板，provider 指向 concord 节点列表，url-test 换成 smart
-    cat ${SUB_TPL_SRC}/clash | sed "s#NODE_NAME#${NODE_NAME_CONFIRM}#g; s#PROXY_PROVIDERS_URL#$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/proxies-concord#; s#type: url-test#type: smart#" > ${SUB_OUT_DIR}/concord
+    # 保留 /clash 和 /concord 的原有行为，另一种入口单独生成。
+    write_provider_files "$SUBSCRIBE_ADDRESS" ''
+    if [ "$IS_INSTALL" != dynamic_template ]; then
+      if [ "$SUBSCRIBE_ADDRESS" != "$DIRECT_ADDRESS" ]; then
+        write_provider_files "$DIRECT_ADDRESS" -ip
+      elif [ -n "$CF_ADDRESS" ]; then
+        write_provider_files "$CF_ADDRESS" -cf
+      fi
+    fi
 
     # 模板2: 不使用 proxy providers。内联节点插入逻辑 clash2 / concord2 共用，
     # $1=naive 节点行  $2=naive 组成员行  $3=输出文件  $4=1 时把 url-test 换成 smart
@@ -7321,11 +7365,12 @@ snell://${UUID[23]}@${SERVER_IP_1}:${PORT_SNELL}?version=6&mode=default&reuse=1#
   [ "$IS_INSTALL" = 'dynamic_template' ] && { wait 2>/dev/null; return 0; }
 
   # 动态订阅开启时，在“模版 1 / 模版 2”下直接按访问方式列出完整动态 URL。
-  # 关闭时保持原有单套静态地址输出。
+  # 静态模式同时列出直连和隧道入口。
   local STATIC_AUTO_SUBSCRIBE_1="${SUBSCRIBE_ADDRESS}/${UUID_CONFIRM}/auto"
   local STATIC_AUTO_SUBSCRIBE_2="${SUBSCRIBE_ADDRESS}/${UUID_CONFIRM}/auto2"
-  local AUTO_SUBSCRIBE_1="$STATIC_AUTO_SUBSCRIBE_1"
-  local AUTO_SUBSCRIBE_2="$STATIC_AUTO_SUBSCRIBE_2"
+  local AUTO_SUBSCRIBE_1 AUTO_SUBSCRIBE_2
+  AUTO_SUBSCRIBE_1=$(subscription_pair auto)
+  AUTO_SUBSCRIBE_2=$(subscription_pair auto2)
   local QR_SUBSCRIBE_1="$STATIC_AUTO_SUBSCRIBE_1"
   local QR_SUBSCRIBE_2="$STATIC_AUTO_SUBSCRIBE_2"
   if dynamic_sub_enabled; then
@@ -7343,12 +7388,12 @@ snell://${UUID[23]}@${SERVER_IP_1}:${PORT_SNELL}?version=6&mode=default&reuse=1#
     fi
   fi
 
-  local V2RAYNG_INFO=''
-  [ "$IS_SUB" = 'is_sub' ] && V2RAYNG_INFO=$(v2rayng_subscription)
+  local CLIENT_LINKS=''
+  [ "$IS_SUB" = 'is_sub' ] && CLIENT_LINKS=$(client_subscriptions)
 
   # 生成二维码 url 文件（动态模板模式跳过，避免写 subscribe/qr）
   [ "$IS_SUB" = 'is_sub' ] && [ "$IS_INSTALL" != 'dynamic_template' ] && cat > ${WORK_DIR}/subscribe/qr << EOF
-$V2RAYNG_INFO
+$CLIENT_LINKS
 
 $(text 81):
 $(text 82) 1:
@@ -7436,33 +7481,7 @@ ${PROMPT}
 
 *******************************************
 
-$(hint "Index:
-$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/
-
-QR code:
-$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/qr
-
-V2rayN $(text 80):
-$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/v2rayn")
-
-$V2RAYNG_INFO
-
-$(hint "Throne $(text 80):
-$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/throne")
-
-$(hint "Clash $(text 80):
-$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/clash
-$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/clash2")
-
-$(hint "Concord $(text 80):
-$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/concord
-$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/concord2")
-
-$(hint "SFI / SFA / SFM $(text 80):
-$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/sing-box
-
-ShadowRocket $(text 80):
-$SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/shadowrocket")
+$CLIENT_LINKS
 
 *******************************************
 
