@@ -6,6 +6,7 @@ source <(sed -n '
   /^is_quicktunnel_domain() {/,/^}/p
   /^dynamic_meta_write() {/,/^}/p
   /^write_v2rayng_subscription() {/,/^}/p
+  /^ip_https_address() {/,/^}/p
   /^subscription_pair() {/,/^}/p
   /^client_subscriptions() {/,/^}/p
   /^write_provider_files() {/,/^}/p
@@ -26,6 +27,7 @@ IS_ARGO=is_argo
 ARGO_DOMAIN=example.trycloudflare.com
 DIRECT_ADDRESS=http://192.0.2.1:8080
 SUBSCRIBE_ADDRESS="$DIRECT_ADDRESS"
+IP_HTTPS_ADDRESS=''
 CF_ADDRESS="https://$ARGO_DOMAIN"
 check_link() {
   local result url="https://$ARGO_DOMAIN/sample/v2rayng"
@@ -43,6 +45,25 @@ for path in v2rayng v2rayn clash2 concord2 throne shadowrocket sing-box qr; do
 done
 grep -Fxq "$CF_ADDRESS/sample/clash-cf" <<< "$links"
 grep -Fxq "$DIRECT_ADDRESS/sample/concord" <<< "$links"
+# Only show HTTPS when the local service and its origin both match.
+SERVER_IP_1=192.0.2.1
+systemctl() { [[ "$*" == 'is-active --quiet sb-ip-https.service' && "$active" == yes ]]; }
+config="$WORK_DIR/ip.server"
+echo "sub_filter '$DIRECT_ADDRESS/' 'https://$SERVER_IP_1/';" > "$config"
+active=no
+if ip_https_address "$config"; then exit 1; fi
+active=yes
+if DIRECT_ADDRESS=http://192.0.2.1:9000 ip_https_address "$config"; then exit 1; fi
+IP_HTTPS_ADDRESS=$(ip_https_address "$config")
+[[ "$IP_HTTPS_ADDRESS" == https://192.0.2.1 ]]
+links=$(client_subscriptions)
+for path in v2rayng v2rayn clash concord clash2 concord2 throne shadowrocket sing-box; do
+  grep -Fxq "$IP_HTTPS_ADDRESS/sample/$path" <<< "$links"
+done
+[[ $(grep -Fc "$IP_HTTPS_ADDRESS/sample/" <<< "$links") == 10 ]]
+grep -Fxq "QR=$IP_HTTPS_ADDRESS/sample/v2rayng" <<< "$links"
+grep -Fxq "$IP_HTTPS_ADDRESS/sample/auto2" <<< "$(subscription_pair auto2)"
+check_link
 SUB_TPL_SRC="$WORK_DIR/src"
 mkdir "$SUB_TPL_SRC"
 printf 'url: PROXY_PROVIDERS_URL\ntype: url-test\n' > "$SUB_TPL_SRC/clash"
@@ -70,6 +91,8 @@ response=$(CLIENT_HOST="$ARGO_DOMAIN" DYNAMIC_DIR="$DYNAMIC_SUBSCRIBE_DIR" SUB_F
 ARGO_DOMAIN=tunnel.example.org
 CF_ADDRESS="https://$ARGO_DOMAIN"
 SUBSCRIBE_ADDRESS="$CF_ADDRESS"
+grep -Fxq "$IP_HTTPS_ADDRESS/sample/clash-ip" <<< "$(subscription_pair clash)"
+IP_HTTPS_ADDRESS=''
 grep -Fxq "$DIRECT_ADDRESS/sample/clash-ip" <<< "$(subscription_pair clash)"
 grep -Fxq "$CF_ADDRESS/sample/concord" <<< "$(subscription_pair concord)"
 check_link

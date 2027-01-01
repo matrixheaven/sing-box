@@ -4769,13 +4769,24 @@ write_v2rayng_subscription() {
   sed -nE '/^(vless|vmess|ss):\/\//p' > "$SUB_OUT_DIR/v2rayng" <<< "$1"
 }
 
-# 保留旧订阅入口，额外列出直连和隧道两种下载地址。
+# 独立 HTTPS 反代需与当前公网地址、端口匹配。未部署或停用时保留原输出。
+ip_https_address() {
+  local config="$1" base="https://$SERVER_IP_1"
+  [ -r "$config" ] && grep -Fq "sub_filter '$DIRECT_ADDRESS/' '$base/';" "$config" &&
+    systemctl is-active --quiet sb-ip-https.service 2>/dev/null || return 1
+  printf '%s' "$base"
+}
+
+# 直连 HTTPS 只开放客户端订阅，目录和二维码文件仍使用原入口。
 subscription_pair() {
   local path="$1" direct="$1" tunnel="$1"
   if [[ "$path" = clash || "$path" = concord ]]; then
     # 模板 1 还会请求 provider，第二次下载须沿用相同入口。
     [ "$SUBSCRIBE_ADDRESS" != "$DIRECT_ADDRESS" ] && direct="$path-ip"
     [ "$SUBSCRIBE_ADDRESS" != "$CF_ADDRESS" ] && tunnel="$path-cf"
+  fi
+  if [[ -n "$IP_HTTPS_ADDRESS" && -n "$path" && "$path" != qr ]]; then
+    printf 'IP (HTTPS)\n%s/%s/%s\n' "$IP_HTTPS_ADDRESS" "$UUID_CONFIRM" "$direct"
   fi
   printf '%s\n%s/%s/%s\n' "$(text 231)" "$DIRECT_ADDRESS" "$UUID_CONFIRM" "$direct"
   if [ -n "$CF_ADDRESS" ]; then
@@ -4788,8 +4799,17 @@ v2rayng_subscription() {
   [ -s "$SUB_OUT_DIR/v2rayng" ] && path=v2rayng
   printf 'v2rayNG (Android) %s\n%s\n' "$(text 80)" "$(text 230)"
   subscription_pair "$path"
-  if [ -n "$CF_ADDRESS" ] && [ -x "$WORK_DIR/qrencode" ]; then
-    "$WORK_DIR/qrencode" "$CF_ADDRESS/$UUID_CONFIRM/$path"
+  if [ -x "$WORK_DIR/qrencode" ]; then
+    local base
+    for base in "$IP_HTTPS_ADDRESS" "$CF_ADDRESS"; do
+      [ -n "$base" ] || continue
+      if [ "$base" = "$IP_HTTPS_ADDRESS" ]; then
+        printf 'IP (HTTPS)\n'
+      else
+        printf 'Cloudflare (HTTPS)\n'
+      fi
+      "$WORK_DIR/qrencode" "$base/$UUID_CONFIRM/$path"
+    done
   fi
 }
 
@@ -6675,6 +6695,10 @@ export_list() {
   fi
 
   local DIRECT_ADDRESS="http://${SERVER_IP_1}:${PORT_NGINX}" CF_ADDRESS=''
+  local IP_HTTPS_ADDRESS=''
+  if [ "$IS_INSTALL" != dynamic_template ]; then
+    IP_HTTPS_ADDRESS=$(ip_https_address /etc/sb-ip-https/ip.server) || IP_HTTPS_ADDRESS=''
+  fi
   SUBSCRIBE_ADDRESS="$DIRECT_ADDRESS"
   if [[ -n "$ARGO_DOMAIN" && ( "$ARGO_TYPE" = is_token_argo || "$ARGO_TYPE" = is_json_argo ) ]]; then
     CF_ADDRESS="https://$ARGO_DOMAIN"
