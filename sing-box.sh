@@ -508,6 +508,10 @@ E[227]="http2 only"
 C[227]="仅 http2"
 E[228]="quic only"
 C[228]="仅 quic"
+E[229]="Quick Tunnel URL. If the domain changes, run sb -n and import the new URL."
+C[229]="临时隧道域名变更后，请运行 sb -n 重新导入新地址。"
+E[230]="Public HTTP URLs cannot be scanned or pasted into v2rayNG. Set up HTTPS for the V2rayN subscription first."
+C[230]="v2rayNG 扫码和剪贴板导入不接受公网 HTTP 地址。请先为 V2rayN 订阅配置 HTTPS。"
 
 # 自定义字体彩色，read 函数
 warning() { echo -e "\033[31m\033[01m$*\033[0m"; }  # 红色
@@ -569,7 +573,7 @@ check_cdn() {
   local PROXY CODE PID CMD _url P1 P2 CODE_RAW CODE_REL
   local PIDS=()
   # 探测点1：raw 域（脚本及订阅模板文件下载路径）
-  local RAW_URL='https://raw.githubusercontent.com/fscarmen/sing-box/main/sing-box.sh'
+  local RAW_URL='https://raw.githubusercontent.com/matrixheaven/sing-box/main/sing-box.sh'
   # 探测点2：github releases 域（sing-box / jq / cloudflared 等二进制真实下载路径，
   # latest 指向永远有效）。修复 IPv6-only / 部分封锁场景：raw 域可达 ≠ releases 域可达，任一域失败都必须走代理
   local REL_URL='https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64'
@@ -4434,12 +4438,19 @@ dynamic_fixed_domain() {
   printf '%s' "$DOMAIN"
 }
 
-# 写动态渲染元数据：固定隧道域名、公网 WAN4 / WAN6
+# 临时隧道在首次安装时可能还没有 ARGO_TYPE，按当前域名判断。
+is_quicktunnel_domain() {
+  [[ "$IS_ARGO" = 'is_argo' && "$ARGO_DOMAIN" =~ ^[a-zA-Z0-9-]+\.trycloudflare\.com$ ]]
+}
+
+# 写动态渲染元数据。隧道只负责下载订阅，直连节点仍应使用 WAN 地址。
 dynamic_meta_write() {
   mkdir -p "$DYNAMIC_SUBSCRIBE_DIR" || return 1
-  local FIXED_DOMAIN='' V4='' V6=''
-  if [ "$IS_ARGO" = 'is_argo' ] && [ -s "${ARGO_DAEMON_FILE}" ]; then
-    FIXED_DOMAIN=$(dynamic_fixed_domain)
+  local TUNNEL_DOMAIN='' V4='' V6=''
+  if is_quicktunnel_domain; then
+    TUNNEL_DOMAIN="$ARGO_DOMAIN"
+  elif [ "$IS_ARGO" = 'is_argo' ] && [ -s "${ARGO_DAEMON_FILE}" ]; then
+    TUNNEL_DOMAIN=$(dynamic_fixed_domain)
   fi
   check_system_ip >/dev/null 2>&1
   V4="$WAN4"; V6="$WAN6"
@@ -4447,7 +4458,7 @@ dynamic_meta_write() {
     if [[ "$SERVER_IP" == *:* ]]; then V6="$SERVER_IP"; else V4="$SERVER_IP"; fi
   }
   cat > "$DYNAMIC_META_FILE" <<EOF
-ARGO_DOMAIN='${FIXED_DOMAIN}'
+ARGO_DOMAIN='${TUNNEL_DOMAIN}'
 WAN4='${V4}'
 WAN6='${V6}'
 EOF
@@ -4746,6 +4757,24 @@ dynamic_first_subscribe_url() {
   dynamic_output=$(dynamic_subscribe_output "$suffix")
   [ -z "$dynamic_output" ] && return 0
   printf '%s\n' "$dynamic_output" | sed -n 's#^[[:space:]]*[^:]*:[[:space:]]*\(http[s]*://.*\)$#\1#p' | head -1
+}
+
+# v2rayNG 在下载前校验订阅 URL。直指 v2rayn，避免依赖客户端 User-Agent。
+v2rayng_subscription() {
+  local base="$SUBSCRIBE_ADDRESS" url
+  printf 'v2rayNG (Android) %s\n' "$(text 80)"
+  if is_quicktunnel_domain; then
+    base="https://$ARGO_DOMAIN"
+    printf '%s\n' "$(text 229)"
+  elif [[ "$base" != https://?* ]]; then
+    printf '%s\n' "$(text 230)"
+    return 0
+  fi
+  url="$base/$UUID_CONFIRM/v2rayn"
+  printf '%s\n' "$url"
+  if [ -x "$WORK_DIR/qrencode" ]; then
+    "$WORK_DIR/qrencode" "$url"
+  fi
 }
 
 export_nginx_conf_file() {
@@ -7303,8 +7332,13 @@ snell://${UUID[23]}@${SERVER_IP_1}:${PORT_SNELL}?version=6&mode=default&reuse=1#
     fi
   fi
 
+  local V2RAYNG_INFO=''
+  [ "$IS_SUB" = 'is_sub' ] && V2RAYNG_INFO=$(v2rayng_subscription)
+
   # 生成二维码 url 文件（动态模板模式跳过，避免写 subscribe/qr）
   [ "$IS_SUB" = 'is_sub' ] && [ "$IS_INSTALL" != 'dynamic_template' ] && cat > ${WORK_DIR}/subscribe/qr << EOF
+$V2RAYNG_INFO
+
 $(text 81):
 $(text 82) 1:
 $AUTO_SUBSCRIBE_1
@@ -7400,6 +7434,8 @@ $SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/qr
 V2rayN $(text 80):
 $SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/v2rayn")
 
+$V2RAYNG_INFO
+
 $(hint "Throne $(text 80):
 $SUBSCRIBE_ADDRESS/${UUID_CONFIRM}/throne")
 
@@ -7493,7 +7529,7 @@ create_shortcut() {
   cat > ${WORK_DIR}/sb.sh << EOF
 #!/usr/bin/env bash
 
-bash <(wget --no-check-certificate -qO- https://raw.githubusercontent.com/fscarmen/sing-box/main/sing-box.sh) \$@
+bash <(wget -qO- https://raw.githubusercontent.com/matrixheaven/sing-box/main/sing-box.sh) "\$@"
 EOF
   chmod +x ${WORK_DIR}/sb.sh
   ln -sf ${WORK_DIR}/sb.sh /usr/bin/sb
